@@ -1,0 +1,109 @@
+import comtypes.client
+import numpy as np
+
+# --- Parameters ---
+TOL = 0.01  # tolerance for merging nodes
+
+def round_point(pt, tol=TOL):
+    """Round point to given tolerance (two decimals if tol=0.01)."""
+    return tuple(round(c / tol) * tol for c in pt)
+
+def get_acad():
+    """Attach to or start AutoCAD."""
+    try:
+        acad = comtypes.client.GetActiveObject("AutoCAD.Application")
+        print("Connected to AutoCAD")
+        return acad
+    except Exception:
+        acad = comtypes.client.CreateObject("AutoCAD.Application")
+        acad.Visible = True
+        print("Started new AutoCAD instance")
+        return acad
+
+def select_lines(acad):
+    """Let user select lines in AutoCAD."""
+    doc = acad.ActiveDocument
+    print("Select lines in AutoCAD...")
+    for sset in doc.SelectionSets:
+        if sset.Name == "K100000":
+            sset.Delete()
+            break
+    selection = doc.SelectionSets.Add("K100000")
+    selection.SelectOnScreen()
+    return selection
+
+def extract_nodes(selection, tol=TOL):
+    """Extract unique nodes and connectivity from selected lines."""
+    nodes = {}
+    node_map = {}
+    connectivity = []
+    next_id = 1
+
+    for entity in selection:
+        if entity.ObjectName == "AcDbLine":
+            start = round_point(entity.StartPoint, tol)
+            end = round_point(entity.EndPoint, tol)
+
+            if start not in node_map:
+                node_map[start] = next_id
+                nodes[next_id] = start
+                next_id += 1
+            if end not in node_map:
+                node_map[end] = next_id
+                nodes[next_id] = end
+                next_id += 1
+
+            connectivity.append((node_map[start], node_map[end]))
+
+    return nodes, connectivity
+
+def compute_normals(nodes, connectivity):
+    """Compute normals: midpoint->origin, shifted to first node."""
+    normals = {}
+    for eid, (n1, n2) in enumerate(connectivity, start=1):
+        x1, y1, z1 = nodes[n1]
+        x2, y2, z2 = nodes[n2]
+
+        # Midpoint
+        mid = np.array([(x1 + x2) / 2.0, (y1 + y2) / 2.0, (z1 + z2) / 2.0])
+
+        # Vector from midpoint -> origin
+        nvec = np.array([0.0, 0.0, 0.0]) - mid
+
+        # Shift so it starts at node1
+        shifted = nvec  # direction is unchanged
+        shifted = shifted / np.linalg.norm(shifted)
+
+        normals[eid] = shifted
+    return normals
+
+def main():
+    acad = get_acad()
+    selection = select_lines(acad)
+    nodes, connectivity = extract_nodes(selection, TOL)
+
+    print("nodes = {")
+    last_node = max(nodes.keys())
+    for nid, coords in nodes.items():
+        comma = "," if nid != last_node else ""
+        print(f"    {nid}: ({coords[0]:.2f}, {coords[1]:.2f}, {coords[2]:.2f}){comma}")
+    print("}\n")
+
+    print("# Connectivity: (startNode, endNode)")
+    print("connectivity = [")
+    for i, (start, end) in enumerate(connectivity):
+        comma = "," if i < len(connectivity) - 1 else ""
+        print(f"    ({start}, {end}){comma}")
+    print("]\n")
+
+    # Print normals
+    normals = compute_normals(nodes, connectivity)
+    print("# Normals")
+    for eid, (n1, n2) in enumerate(connectivity, start=1):
+        nx, ny, nz = normals[eid]
+        set_name = f"Wire-{eid}-Set"
+        part_name = "WireFrame"
+        print(f'WireFrame-1.{set_name}, WireFrame-1.{set_name}, {nx:.6f}, {ny:.6f}, {nz:.6f}')
+
+if __name__ == "__main__":
+    main()
